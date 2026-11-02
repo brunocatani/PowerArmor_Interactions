@@ -1,193 +1,330 @@
-#include "PowerArmorCollision.h"
-#include "AuthoredScene.h"
-#include "NativeCollisionResolver.h"
-#include "NativeRuntimeGuard.h"
-#include "support/Logger.h"
-#include <Windows.h>
-#include <intrin.h>
-#include <cstring>
+#include "runtime/PowerArmorCollision.h"
 
-namespace rock_pa_interactions {
-namespace {
-using geo::Frame;
-constexpr std::size_t count=17;
-struct alignas(16) Instance { std::array<std::byte,0x80> bytes{}; };
-struct Cinfo { Instance* instances{};std::int32_t count{},capacity{};std::uint8_t flags{};std::array<std::byte,7> pad{};void* mass{};std::int16_t* ids{}; };
-static_assert(sizeof(Cinfo)==0x28);
-struct alignas(16) Matrix { float values[16]{}; };
-template<class T> bool field(const void* base,std::size_t offset,T& value) noexcept {
-    return base&&native_runtime::guardedCopy(static_cast<const char*>(base)+offset,&value,sizeof(value));
-}
-template<class Fn> Fn entry(std::uintptr_t rva) noexcept {return reinterpret_cast<Fn>(REL::Offset(rva).address());}
-void retain(void* object) noexcept {
-    if(!object)return;
-    auto* value=reinterpret_cast<volatile long*>(static_cast<char*>(object)+8);
-    for(;;){const long before=*value;const auto refs=std::uint16_t(before);
-        if(!(std::uint32_t(before)>>16)||refs==0xffff)return;
-        const long after=(before&0xffff0000L)|std::uint16_t(refs+1);
-        if(_InterlockedCompareExchange(value,after,before)==before)return;}
-}
-void release(void* object) noexcept {
-    if(!object)return;
-    auto* value=reinterpret_cast<volatile long*>(static_cast<char*>(object)+8);
-    for(;;){const long before=*value;const auto refs=std::uint16_t(before);
-        if(!(std::uint32_t(before)>>16)||!refs||refs==0xffff)return;
-        const long after=(before&0xffff0000L)|std::uint16_t(refs-1);
-        if(_InterlockedCompareExchange(value,after,before)!=before)continue;
-        if(refs==1)reinterpret_cast<void(*)(void*)>((*static_cast<void***>(object))[3])(object);
-        return;}
-}
-struct ShapeRelease { void operator()(void* value) const noexcept {release(value);} };
-using ShapeOwner=std::unique_ptr<void,ShapeRelease>;
-struct WorldLock {
-    void* world;
-    explicit WorldLock(void* w):world(w){entry<void(*)(void*)>(0x1DF5FB0)(w);}
-    ~WorldLock(){entry<void(*)(void*)>(0x1DF5FD0)(world);}
-};
-void freeAllocation(void* value,std::size_t bytes) noexcept {
-    const auto key=*reinterpret_cast<std::uint32_t*>(REL::Offset(0x5B63B20).address());
-    auto* tls=static_cast<char*>(TlsGetValue(key));if(!tls)return;
-    auto* heap=*reinterpret_cast<void**>(tls+0x58);if(!heap)return;
-    reinterpret_cast<void(*)(void*,void*,std::size_t)>((*static_cast<void***>(heap))[2])(heap,value,bytes);
-}
-void* allocate(std::size_t bytes) noexcept {
-    const auto key=*reinterpret_cast<std::uint32_t*>(REL::Offset(0x5B63B20).address());
-    auto* tls=static_cast<char*>(TlsGetValue(key));if(!tls)return nullptr;
-    auto* heap=*reinterpret_cast<void**>(tls+0x58);if(!heap)return nullptr;
-    return reinterpret_cast<void*(*)(void*,std::size_t)>((*static_cast<void***>(heap))[1])(heap,bytes);
-}
-std::optional<Frame> decode(const Matrix& matrix,double toGame) noexcept {
-    RE::NiTransform transform{};
-    for(int r=0;r<3;++r)for(int c=0;c<3;++c)transform.rotate.entry[r][c]=matrix.values[r*4+c];
-    transform.translate={float(matrix.values[12]*toGame),float(matrix.values[13]*toGame),float(matrix.values[14]*toGame)};
-    transform.scale=1;return authored_scene::read(transform);
-}
-Matrix encode(const Frame& pose,double toHavok) noexcept {
-    Matrix matrix;const auto stored=geo::toNiRotation(pose.rotation);
-    for(int r=0;r<3;++r)for(int c=0;c<3;++c)matrix.values[r*4+c]=float(stored[r*3+c]);
-    matrix.values[12]=float(pose.position.x*toHavok);matrix.values[13]=float(pose.position.y*toHavok);matrix.values[14]=float(pose.position.z*toHavok);
-    return matrix;
-}
-void* worldFor(RE::TESObjectREFR* ref) {
-    auto* cell=ref?ref->GetParentCell():nullptr;auto* bhk=cell?cell->GetbhkWorld():nullptr;
-    return reinterpret_cast<void*>(native_physics::resolveHknpWorld(reinterpret_cast<std::uintptr_t>(bhk)));
-}
-}
-struct PowerArmorCollision::State {
-    RE::NiPointer<RE::TESObjectREFR> ref;
-    RE::NiPointer<RE::NiAVObject> node;
-    RE::NiPointer<RE::NiCollisionObject> collision;
-    std::uintptr_t worldIdentity{};
-    std::uint32_t bodyId{native_physics::kInvalidBodyId};
-    ShapeOwner original,owned;
-    std::array<Instance,count> rest{},scratch{};
-    std::array<std::int16_t,count> ids{},changedIds{};
-    std::array<Matrix,count> previous{};
-    bool installed{},sampled{};
-    int stage{};
-    struct Body {void* slot{};void* shape{};Frame world;};
-    bool body(void* world,double toGame,Body& out) noexcept {
-        if(reinterpret_cast<std::uintptr_t>(world)!=worldIdentity||!node||!collision)return false;
-        const auto resolved=native_physics::resolveCollisionBody(reinterpret_cast<std::uintptr_t>(collision.get()),reinterpret_cast<std::uintptr_t>(node.get()),worldIdentity);
-        if(!resolved.resolved()||resolved.bodyId!=bodyId||bodyId>0xfffff)return false;
-        void* array{};if(!field(world,0x20,array)||!array)return false;
-        out.slot=static_cast<char*>(array)+std::size_t(bodyId)*0x90;
-        std::uint32_t id{};std::uintptr_t owner{};Matrix transform;
-        if(!field(out.slot,0x60,id)||id!=bodyId||!field(out.slot,0x88,owner)||owner!=reinterpret_cast<std::uintptr_t>(collision.get())||
-            !field(out.slot,0x48,out.shape)||!field(out.slot,0,transform))return false;
-        const auto pose=decode(transform,toGame);if(!pose)return false;out.world=*pose;
-        return !installed||out.shape==owned.get();
-    }
-    bool initialize(RE::TESObjectREFR* reference,RE::NiAVObject* owner,void* world,double scale) noexcept {
-        stage=1;
-        ref.reset(reference);node.reset(owner);collision=owner->collisionObject;worldIdentity=reinterpret_cast<std::uintptr_t>(world);
-        const auto resolved=native_physics::resolveCollisionBody(reinterpret_cast<std::uintptr_t>(collision.get()),reinterpret_cast<std::uintptr_t>(owner),worldIdentity);
-        if(!resolved.resolved())return false;bodyId=resolved.bodyId;stage=2;
-        Body live;if(!body(world,1/scale,live)||!live.shape)return false;
-        // Exact native type and readable topology, not a hash of the asset.
-        stage=3;std::uintptr_t vtable{};std::int32_t children{};void* instances{};
-        if(!field(live.shape,0,vtable)||vtable!=REL::Offset(0x2E017C8).address()||!field(live.shape,0x68,children)||children!=count||
-            !field(live.shape,0x60,instances)||!native_runtime::guardedCopy(instances,rest.data(),sizeof(rest)))return false;
-        stage=4;retain(live.shape);original.reset(live.shape);ids.fill(0x7fff);
-        auto* storage=allocate(0xd0);if(!storage)return false;std::memset(storage,0,0xd0);
-        Cinfo cinfo;entry<Cinfo*(*)(Cinfo*,Instance*,int,void*)>(0x16E1CF0)(&cinfo,rest.data(),int(count),nullptr);cinfo.ids=ids.data();
-        owned.reset(entry<void*(*)(void*,Cinfo*)>(0x16E42B0)(storage,&cinfo));
-        if(!owned.get()){freeAllocation(storage,0xd0);return false;}
-        void* clonedInstances{};std::int32_t clonedCount{};
-        if(!field(owned.get(),0x60,clonedInstances)||!field(owned.get(),0x68,clonedCount)||clonedCount<0||clonedCount>64)return false;
-        for(std::size_t i=0;i<count;++i){
-            if(ids[i]<0||ids[i]>=clonedCount)return false;
-            for(std::size_t j=0;j<i;++j)if(ids[i]==ids[j])return false;
-            // updateInstances copies whole records, including the native tree
-            // leaf index packed into translation.w. Keep the NEW compound's
-            // metadata, not the shared original compound's tree indices.
-            if(!native_runtime::guardedCopy(static_cast<char*>(clonedInstances)+std::size_t(ids[i])*0x80,&rest[i],sizeof(Instance)))return false;
+#include "PowerArmorData.h"
+#include "runtime/Transforms.h"
+
+namespace rock_pa_interactions
+{
+    namespace
+    {
+        const power_armor::Profile& profile = power_armor::authored::profile;
+
+        constexpr std::uint32_t kInvalidBodyId = 0x7FFF'FFFF;
+        constexpr std::uint32_t kMaxBodyId = 0x000F'FFFF;      // larger ids are treated as garbage
+        constexpr std::int32_t kMaxSystemBodies = 4096;        // bodies in one bhkPhysicsSystem
+        constexpr std::int32_t kMaxOwnCompoundSlots = 64;      // instance slots of the copied compound
+        constexpr float kTransformTolerance = 1.0e-5f;         // smaller child moves are not sent
+        // Havok-to-game scale used only to validate the body transform while restoring.
+        constexpr double kApproxHavokToGame = 70.0;
+
+        // Reads a field of an engine object through its address, without trusting the object.
+        template <class T>
+        [[nodiscard]] std::optional<T> readField(const T& field) noexcept
+        {
+            return REL::guarded_read<T>(std::addressof(field));
         }
-        stage=5;return true;
-    }
-    struct Update {State* state;void* world;const Frame* root;std::span<const Frame> drivers;const power_armor::Profile* profile;double scale;bool success{};};
-    static void apply(void* context) noexcept {
-        auto& u=*static_cast<Update*>(context);auto& s=*u.state;Body body;
-        s.stage=6;if(!s.body(u.world,1/u.scale,body)||!s.owned.get())return;
-        std::size_t changed=0;
-        for(std::size_t i=0;i<count;++i){Matrix original;std::memcpy(&original,s.rest[i].bytes.data(),sizeof(original));const auto rest=decode(original,1/u.scale);if(!rest)return;
-            const auto pose=power_armor::collisionChild(body.world,*u.root,u.profile->collisionBindings[i].closedInRoot,u.drivers[i],*rest);
-            const auto target=encode(pose,u.scale);
-            bool different=!s.sampled;
-            for(int j=0;j<16&&!different;++j)different=std::abs(target.values[j]-s.previous[i].values[j])>1e-5f;
-            if(!different)continue;
-            s.scratch[changed]=s.rest[i];s.changedIds[changed]=s.ids[i];
-            entry<void(*)(Instance*,const Matrix*)>(0x16E1840)(&s.scratch[changed],&target);
-            s.previous[i]=target;++changed;
+
+        // Finds the body id of a collision object's single body:
+        // collision object -> physics system -> instance in the current world -> body id.
+        // Every hop is checked; a stale or foreign object gives nullopt.
+        [[nodiscard]] std::optional<std::uint32_t> findBodyId(
+            const RE::NiCollisionObject* collisionObject,
+            const RE::NiAVObject* expectedOwner,
+            const RE::hknpBSWorld* expectedWorld) noexcept
+        {
+            if (!collisionObject || !expectedOwner || !expectedWorld) {
+                return std::nullopt;
+            }
+            const auto owner = readField(collisionObject->sceneObject);
+            if (!owner || *owner != expectedOwner) {
+                return std::nullopt;
+            }
+
+            const auto* npCollision = static_cast<const RE::bhkNPCollisionObject*>(collisionObject);
+            static_assert(sizeof(npCollision->spSystem) == sizeof(RE::bhkPhysicsSystem*));
+            const auto system = REL::guarded_read<RE::bhkPhysicsSystem*>(std::addressof(npCollision->spSystem));
+            const auto bodyIndex = readField(npCollision->systemBodyIdx);
+            if (!system || !*system || !bodyIndex) {
+                return std::nullopt;
+            }
+
+            const auto instancePointer = readField((*system)->instance);
+            if (!instancePointer || !*instancePointer) {
+                return std::nullopt;
+            }
+            const auto instance = REL::guarded_read<RE::hknpPhysicsSystemInstance>(*instancePointer);
+            if (!instance || instance->world != expectedWorld) {
+                return std::nullopt;
+            }
+            if (instance->bodyCount <= 0 || instance->bodyCount > kMaxSystemBodies || !instance->bodyIds ||
+                *bodyIndex >= static_cast<std::uint32_t>(instance->bodyCount)) {
+                return std::nullopt;
+            }
+
+            const auto bodyId = REL::guarded_read<std::uint32_t>(instance->bodyIds + *bodyIndex);
+            if (!bodyId || *bodyId == kInvalidBodyId || *bodyId > kMaxBodyId) {
+                return std::nullopt;
+            }
+            return *bodyId;
         }
-        s.stage=7;if(changed)entry<void(*)(void*,const std::int16_t*,int,const Instance*)>(0x16E4850)(s.owned.get(),s.changedIds.data(),int(changed),s.scratch.data());
-        s.sampled=true;
-        if(!s.installed){s.stage=8;entry<void(*)(void*,std::uint32_t,void*)>(0x153AC70)(u.world,s.bodyId,s.owned.get());s.installed=true;
-            Body verified;if(!s.body(u.world,1/u.scale,verified))return;
-            logger::info("Power armor collision installed ref={:08X} body={} sections={}; native body retained",s.ref->GetFormID(),s.bodyId,count);}
-        s.stage=9;u.success=true;
+
+        [[nodiscard]] RE::hknpBSWorld* worldOf(RE::TESObjectREFR* reference)
+        {
+            auto* cell = reference ? reference->GetParentCell() : nullptr;
+            return RE::hknpBSWorld::FromBhkWorld(cell ? cell->GetbhkWorld() : nullptr);
+        }
     }
-    struct Restore {State* state;void* world;};
-    static void restore(void* context) noexcept {
-        auto& request=*static_cast<Restore*>(context);auto& s=*request.state;Body live;
-        if(!s.installed||!s.body(request.world,70,live))return;
-        entry<void(*)(void*,std::uint32_t,void*)>(0x153AC70)(request.world,s.bodyId,s.original.get());s.installed=false;
+
+    bool PowerArmorCollision::engineAvailable() noexcept
+    {
+        if (!REL::Module::IsVR() || REL::Module::get().version() != F4SE::RUNTIME_VR_1_2_72) {
+            logger::error("Collision functions: Fallout4VR.exe 1.2.72 is required");
+            return false;
+        }
+        const std::pair<const char*, bool> checks[]{
+            { "hknpWorld::SetBodyShape", RE::hknpWorld::SetBodyShapeVRCodeMatches() },
+            { "hknpDynamicCompoundShape", RE::hknpDynamicCompoundShape::VRCodeMatches() },
+            { "hknpShapeInstance", RE::hknpShapeInstance::VRCodeMatches() },
+            { "hknpCompoundShapeCinfo", RE::hknpCompoundShapeCinfo::VRCodeMatches() },
+            { "hknpBSWorld", RE::hknpBSWorld::VRCodeMatches() },
+        };
+        for (const auto& [name, matches] : checks) {
+            if (!matches) {
+                logger::error("Collision functions: {} code does not match FO4VR 1.2.72", name);
+                return false;
+            }
+        }
+        if (!RE::hknpWorld::AreBodyShapesReferenceCounted()) {
+            logger::error("Collision functions: the engine does not reference-count body shapes");
+            return false;
+        }
+        return true;
     }
-    ~State(){
-        if(!installed)return;
-        auto* live=worldFor(ref.get());if(reinterpret_cast<std::uintptr_t>(live)!=worldIdentity)return;
-        WorldLock lock(live);Restore request{this,live};const auto result=native_runtime::guardedInvoke(restore,&request);
-        if(!result.completed||installed)logger::warn("Power armor collision restoration unavailable ref={:08X} body={}; native identity changed",ref?ref->GetFormID():0,bodyId);
+
+    // Reads the frame's body from the world's body array and checks it is still ours: same
+    // id, same owning collision object, and (once installed) still carrying our compound.
+    std::optional<PowerArmorCollision::LiveBody> PowerArmorCollision::findBody(
+        RE::hknpBSWorld* world, double havokToGame) const noexcept
+    {
+        if (reinterpret_cast<std::uintptr_t>(world) != worldIdentity_ || !collisionOwner_ || !collisionObject_) {
+            return std::nullopt;
+        }
+        const auto bodyId = findBodyId(collisionObject_.get(), collisionOwner_.get(), world);
+        if (!bodyId || *bodyId != bodyId_) {
+            return std::nullopt;
+        }
+        auto* bodies = world->GetBodyArrayGuarded();
+        if (!bodies) {
+            return std::nullopt;
+        }
+        const auto& body = bodies[bodyId_];
+
+        const auto storedId = readField(body.bodyId.value);
+        const auto owner = readField(body.userData);
+        const auto shape = readField(body.shape);
+        RE::hkTransformf transform{};
+        if (!storedId || *storedId != bodyId_ ||
+            !owner || *owner != reinterpret_cast<std::uintptr_t>(collisionObject_.get()) ||
+            !shape || !REL::guarded_copy(body.transformCol0, std::addressof(transform), sizeof(transform))) {
+            return std::nullopt;
+        }
+        const auto pose = transforms::read(transform, havokToGame);
+        if (!pose) {
+            return std::nullopt;
+        }
+        if (installed_ && *shape != ownShape_.get()) {
+            return std::nullopt;
+        }
+        return LiveBody{ *shape, *pose };
     }
-};
-PowerArmorCollision::PowerArmorCollision():state_(std::make_unique<State>()){}
-PowerArmorCollision::~PowerArmorCollision()=default;
-bool PowerArmorCollision::available() noexcept {
-    if(!REL::Module::IsVR()||REL::Module::get().version()!=F4SE::RUNTIME_VR_1_2_72)return false;
-    struct Entry {std::uintptr_t rva;std::array<unsigned char,8> bytes;};
-    constexpr Entry required[]{
-        {0x153AC70,{0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x6c}},
-        {0x16E42B0,{0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74}},
-        {0x16E4850,{0x48,0x89,0x5c,0x24,0x18,0x55,0x41,0x54}},
-        {0x16E1840,{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c}},
-        {0x16E1CF0,{0x33,0xc0,0x48,0x89,0x11,0x44,0x89,0x41}},
-        {0x1DF5FB0,{0x48,0x81,0xc1,0xd8,0x06,0,0,0xe9}},
-        {0x1DF5FD0,{0x48,0x81,0xc1,0xd8,0x06,0,0,0xe9}}};
-    for(const auto& e:required){std::array<unsigned char,8> actual{};if(!native_runtime::guardedCopy(reinterpret_cast<void*>(REL::Offset(e.rva).address()),actual.data(),8)||actual!=e.bytes){logger::error("Power armor collision boundary rejected RVA={:X}",e.rva);return false;}}
-    std::uint8_t managed{};return field(reinterpret_cast<void*>(REL::Offset(0x386601E).address()),0,managed)&&managed;
-}
-bool PowerArmorCollision::update(RE::TESObjectREFR* ref,RE::NiAVObject* owner,const Frame& root,std::span<const Frame> drivers,const power_armor::Profile& profile,double scale) {
-    if(!owner||!owner->collisionObject||drivers.size()!=count||profile.collisionBindings.size()!=count||!std::isfinite(scale)||scale<=0)return false;
-    auto* current=worldFor(ref);if(!current)return false;
-    // Called only on ROCK's animation-owner thread. Engine write lock excludes
-    // the solver; native operations own broadphase/refcount notification. No
-    // callbacks, threads or scene-pointer work occur under that lock elsewhere.
-    WorldLock lock(current);
-    if(!state_->owned.get()&&!state_->initialize(ref,owner,current,scale)){
-        logger::error("Power armor collision initialization rejected ref={:08X} body={} stage={}",ref?ref->GetFormID():0,state_->bodyId,state_->stage);return false;}
-    State::Update request{state_.get(),current,&root,drivers,&profile,scale};
-    const auto result=native_runtime::guardedInvoke(State::apply,&request);
-    if(!result.completed||!request.success)logger::error("Power armor collision native update rejected stage={} fault={:08X}",state_->stage,result.exceptionCode);
-    return result.completed&&request.success;
-}
+
+    // First update: finds the body, checks its shape is the 17-child compound the profile
+    // was made for, and builds this frame's own copy of it.
+    bool PowerArmorCollision::initialize(
+        RE::TESObjectREFR* reference, RE::NiAVObject* collisionOwner, RE::hknpBSWorld* world, double gameToHavok)
+    {
+        stage_ = "find body";
+        reference_.reset(reference);
+        collisionOwner_.reset(collisionOwner);
+        collisionObject_ = collisionOwner->collisionObject;
+        worldIdentity_ = reinterpret_cast<std::uintptr_t>(world);
+        const auto bodyId = findBodyId(collisionObject_.get(), collisionOwner, world);
+        if (!bodyId) {
+            return false;
+        }
+        bodyId_ = *bodyId;
+
+        stage_ = "read body";
+        const auto live = findBody(world, 1.0 / gameToHavok);
+        if (!live || !live->shape) {
+            return false;
+        }
+
+        // The exact engine type and child count, not a hash of the asset.
+        stage_ = "check shape";
+        const auto* shared = static_cast<const RE::hknpDynamicCompoundShape*>(live->shape);
+        static const REL::Relocation<std::uintptr_t> compoundVtable{ RE::VTABLE::hknpDynamicCompoundShape[0] };
+        const auto vtable = REL::guarded_read<std::uintptr_t>(shared);
+        const auto childCount = readField(shared->numInstances);
+        const auto children = readField(shared->instances);
+        if (!vtable || *vtable != compoundVtable.address() ||
+            !childCount || *childCount != static_cast<std::int32_t>(kChildShapes) || !children ||
+            !REL::guarded_copy(*children, restChildren_.data(), sizeof(restChildren_))) {
+            return false;
+        }
+
+        stage_ = "copy shape";
+        live->shape->AddReference();
+        originalShape_.reset(live->shape);
+        childIds_.fill(0x7FFF);
+        RE::hknpCompoundShapeCinfo cinfo{ restChildren_.data(), static_cast<std::int32_t>(kChildShapes) };
+        cinfo.instanceIdsOut = childIds_.data();
+        ownShape_.reset(RE::hknpDynamicCompoundShape::Create(cinfo));
+        if (!ownShape_) {
+            return false;
+        }
+
+        const auto ownChildren = readField(ownShape_->instances);
+        const auto ownSlots = readField(ownShape_->numInstances);
+        if (!ownChildren || !ownSlots || *ownSlots < 0 || *ownSlots > kMaxOwnCompoundSlots) {
+            return false;
+        }
+        for (std::size_t i = 0; i < kChildShapes; ++i) {
+            if (childIds_[i] < 0 || childIds_[i] >= *ownSlots) {
+                return false;
+            }
+            for (std::size_t j = 0; j < i; ++j) {
+                if (childIds_[i] == childIds_[j]) {
+                    return false;
+                }
+            }
+            // UpdateInstances copies whole records, including the compound's own tree index
+            // packed into the transform's w. Keep the new compound's records, not the shared
+            // original's.
+            if (!REL::guarded_copy(*ownChildren + childIds_[i], std::addressof(restChildren_[i]), sizeof(RE::hknpShapeInstance))) {
+                return false;
+            }
+        }
+        stage_ = "ready";
+        return true;
+    }
+
+    // Moves the children whose driver bone moved, then installs the own compound on the
+    // first call. Runs under REL::guarded_call with the world write lock held.
+    void PowerArmorCollision::apply(void* context) noexcept
+    {
+        auto& request = *static_cast<ApplyRequest*>(context);
+        auto& self = *request.self;
+
+        self.stage_ = "read body";
+        const auto body = self.findBody(request.world, 1.0 / request.gameToHavok);
+        if (!body || !self.ownShape_) {
+            return;
+        }
+
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < kChildShapes; ++i) {
+            RE::hkTransformf restTransform;
+            std::memcpy(std::addressof(restTransform), self.restChildren_[i].transform, sizeof(restTransform));
+            const auto rest = transforms::read(restTransform, 1.0 / request.gameToHavok);
+            if (!rest) {
+                return;
+            }
+            const auto pose = power_armor::collisionChild(
+                body->world, *request.rootWorld, profile.collisionBindings[i].closedInRoot, request.driverWorld[i], *rest);
+            const auto target = transforms::toHavok(pose, request.gameToHavok);
+            if (self.sentOnce_ && transforms::nearlyEqual(target, self.lastTransforms_[i], kTransformTolerance)) {
+                continue;
+            }
+            self.movedChildren_[changed] = self.restChildren_[i];
+            self.movedChildIds_[changed] = self.childIds_[i];
+            self.movedChildren_[changed].SetTransform(target);
+            self.lastTransforms_[i] = target;
+            ++changed;
+        }
+
+        self.stage_ = "update children";
+        if (changed) {
+            self.ownShape_->UpdateInstances(self.movedChildIds_.data(), static_cast<std::int32_t>(changed), self.movedChildren_.data());
+        }
+        self.sentOnce_ = true;
+
+        if (!self.installed_) {
+            self.stage_ = "install shape";
+            request.world->SetBodyShape(RE::hknpBodyId{ self.bodyId_ }, self.ownShape_.get());
+            self.installed_ = true;
+            if (!self.findBody(request.world, 1.0 / request.gameToHavok)) {
+                return;
+            }
+            logger::info("Power armor collision installed ref={:08X} body={} sections={}; native body retained",
+                self.reference_->GetFormID(), self.bodyId_, kChildShapes);
+        }
+        self.stage_ = "done";
+        request.success = true;
+    }
+
+    // Puts the shared compound back on the body. Runs under REL::guarded_call with the world
+    // write lock held.
+    void PowerArmorCollision::restore(void* context) noexcept
+    {
+        auto& request = *static_cast<RestoreRequest*>(context);
+        auto& self = *request.self;
+        if (!self.installed_ || !self.findBody(request.world, kApproxHavokToGame)) {
+            return;
+        }
+        request.world->SetBodyShape(RE::hknpBodyId{ self.bodyId_ }, self.originalShape_.get());
+        self.installed_ = false;
+    }
+
+    PowerArmorCollision::~PowerArmorCollision()
+    {
+        if (!installed_) {
+            return;
+        }
+        // A different world means the cell unloaded and the body is gone with it.
+        auto* world = worldOf(reference_.get());
+        if (reinterpret_cast<std::uintptr_t>(world) != worldIdentity_) {
+            return;
+        }
+        RE::hknpBSWorld::WriteLock lock{ *world };
+        RestoreRequest request{ this, world };
+        const auto result = REL::guarded_call(&PowerArmorCollision::restore, &request);
+        if (!result.completed || installed_) {
+            logger::warn("Power armor collision restoration unavailable ref={:08X} body={}; native identity changed",
+                reference_ ? reference_->GetFormID() : 0, bodyId_);
+        }
+    }
+
+    bool PowerArmorCollision::update(
+        RE::TESObjectREFR* reference,
+        RE::NiAVObject* collisionOwner,
+        const geo::Frame& rootWorld,
+        std::span<const geo::Frame> driverWorld,
+        double gameToHavok)
+    {
+        if (!collisionOwner || !collisionOwner->collisionObject || driverWorld.size() != kChildShapes ||
+            profile.collisionBindings.size() != kChildShapes || !std::isfinite(gameToHavok) || gameToHavok <= 0) {
+            return false;
+        }
+        auto* world = worldOf(reference);
+        if (!world) {
+            return false;
+        }
+
+        // The write lock keeps the physics step out while the shape changes. Only ROCK's
+        // animation callback (game thread) gets here.
+        RE::hknpBSWorld::WriteLock lock{ *world };
+        if (!ownShape_ && !initialize(reference, collisionOwner, world, gameToHavok)) {
+            logger::error("Power armor collision initialization rejected ref={:08X} body={} stage={}",
+                reference ? reference->GetFormID() : 0, bodyId_, stage_);
+            return false;
+        }
+
+        ApplyRequest request{ this, world, &rootWorld, driverWorld, gameToHavok };
+        const auto result = REL::guarded_call(&PowerArmorCollision::apply, &request);
+        if (!result.completed || !request.success) {
+            logger::error("Power armor collision native update rejected stage={} fault={:08X}", stage_, result.exceptionCode);
+        }
+        return result.completed && request.success;
+    }
 }

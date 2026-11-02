@@ -46,18 +46,16 @@ add_library(ROCK_PowerArmor_Interactions SHARED
   src/Plugin.cpp
   src/PCH.h
   src/support/Logger.h
-  src/runtime/AuthoredScene.cpp
-  src/runtime/AuthoredScene.h
-  src/runtime/NativeCollisionResolver.cpp
-  src/runtime/NativeCollisionResolver.h
-  src/runtime/NativeRuntimeGuard.cpp
-  src/runtime/NativeRuntimeGuard.h
+  src/runtime/FrameScene.cpp
+  src/runtime/FrameScene.h
   src/runtime/PowerArmorCollision.cpp
   src/runtime/PowerArmorCollision.h
   src/runtime/PowerArmorRuntime.cpp
   src/runtime/PowerArmorRuntime.h
   src/runtime/Serialization.cpp
   src/runtime/Serialization.h
+  src/runtime/Transforms.cpp
+  src/runtime/Transforms.h
   "${GENERATED_DIR}/PowerArmorData.h"
   "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 target_compile_features(ROCK_PowerArmor_Interactions PRIVATE cxx_std_23)
