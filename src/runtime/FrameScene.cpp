@@ -251,11 +251,19 @@ namespace rock_pa_interactions
             liveWheel_ = *wheelWorld;
         }
 
-        // The close control is the right forearm armor of an open frame.
+        // An open frame closes from any of the profile's close controls: points on animated
+        // bones, so they follow the opening pose. A control whose bone is not found is skipped.
         if (purpose_ == Purpose::Inspect && wheel_.phase() == pa::Phase::Open) {
-            if (auto* forearm = findByName(*functions, skeletonRoot_, "RArm_ForeArm_Armor")) {
-                if (const auto forearmWorld = transforms::read(forearm->world)) {
-                    closeControl_ = forearmWorld->position;
+            for (const auto& control : profile.closeControls) {
+                if (closeControlCount_ == closeControls_.size()) {
+                    break;
+                }
+                auto* bone = findByName(*functions, skeletonRoot_, control.node);
+                if (!bone) {
+                    continue;
+                }
+                if (const auto boneWorld = transforms::read(bone->world)) {
+                    closeControls_[closeControlCount_++] = geo::point(*boneWorld, control.offset);
                 }
             }
         }

@@ -34,7 +34,7 @@ namespace rock_pa_interactions
         constexpr std::uint32_t kGripButton = 2;       // OpenVR k_EButton_Grip
         constexpr std::uint32_t kMaxButtonAgeMs = 100; // an older button sample counts as unavailable
         constexpr double kRimGrabReach = 8.0;          // palm to rim, in wheel units (game units divided by the frame's scale)
-        constexpr double kCloseControlRange = 80.0;    // palm to right forearm (frame units): the close indicator shows
+        constexpr double kCloseControlRange = 80.0;    // palm to a close control (frame units): the close indicator shows
         constexpr double kCloseControlReach = 14.0;    // ... and the grip can grab it
         constexpr double kGripHoldTolerance = 32.0;    // game units the palm may drift from its grip point before the wheel lets go
         constexpr std::uint32_t kLeaseFrames = 2;      // ROCK leases are renewed every frame and lapse after this many
@@ -140,8 +140,8 @@ namespace rock_pa_interactions
                 (void)client_.close();
                 return;
             }
-            logger::info("Power armor wheel ready: one/two hands; {} source bones; wheel opening and right forearm closing, no activation/equip",
-                profile.bones.size());
+            logger::info("Power armor wheel ready: one/two hands; {} source bones; wheel opening and {} close controls, no activation/equip",
+                profile.bones.size(), profile.closeControls.size());
         } catch (const std::exception& error) {
             logger::error("Power armor bind: {}", error.what());
         } catch (...) {
@@ -418,17 +418,19 @@ namespace rock_pa_interactions
 
             const auto& liveWheel = scene.liveWheel();
 
-            // An open frame can be closed from its right forearm.
-            if (armor.wheel.phase() == pa::Phase::Open && scene.closeControl()) {
+            // An open frame can be closed from the nearest of its close controls.
+            if (armor.wheel.phase() == pa::Phase::Open) {
                 for (int h = 0; h < 2; ++h) {
                     if (!hands.valid[h] || hands_[h].armor >= 0) {
                         continue;
                     }
-                    const auto distance = mechanism::length(hands.palms[h] - *scene.closeControl()) / liveWheel.scale;
-                    if (distance < candidates.closeDistance[h]) {
-                        candidates.closeArmor[h] = static_cast<int>(i);
-                        candidates.closeDistance[h] = distance;
-                        candidates.closePoint[h] = *scene.closeControl();
+                    for (const auto& point : scene.closeControls()) {
+                        const auto distance = mechanism::length(hands.palms[h] - point) / liveWheel.scale;
+                        if (distance < candidates.closeDistance[h]) {
+                            candidates.closeArmor[h] = static_cast<int>(i);
+                            candidates.closeDistance[h] = distance;
+                            candidates.closePoint[h] = point;
+                        }
                     }
                 }
             }

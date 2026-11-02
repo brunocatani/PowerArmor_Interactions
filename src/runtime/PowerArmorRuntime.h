@@ -25,8 +25,8 @@ namespace rock_pa_interactions
     // The whole interaction, driven by ROCK's animation phase callback.
     //
     // Before ROCK runs each frame (BeforeRock) it finds parked power armor frames near the
-    // player, reads both hands, and lets a hand grab and turn a frame's back wheel or grab an
-    // open frame's right forearm to close it. After ROCK runs (AfterRock) it writes the frame's
+    // player, reads both hands, and lets a hand grab and turn a frame's back wheel or grab one
+    // of an open frame's close controls to close it. After ROCK runs (AfterRock) it writes the frame's
     // bone pose, moves its collision, and places the grabbing hand on the wheel.
     //
     // Ownership: the animation callback owns all scene and wheel state. The F4SE message

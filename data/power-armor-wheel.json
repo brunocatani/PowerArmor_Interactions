@@ -23426,5 +23426,10 @@
         "scale": 1
       }
     }
+  ],
+  "closeControls": [
+    { "node": "Wheel", "offset": [4, 0, 0] },
+    { "node": "Back_Armor", "offset": [-15.33, -1.71, 0.29] },
+    { "node": "Back_Armor", "offset": [15.01, -1.71, 0.29] }
   ]
 }

@@ -20,13 +20,15 @@ namespace rock_pa_interactions
     public:
         enum class Purpose
         {
-            Inspect,       // find the wheel and the close control only
+            Inspect,       // find the wheel and the close controls only
             WritePose,     // also bind every animated bone and collision driver
             RestoreClosed  // like WritePose, but puts every bone back in its closed pose
         };
 
         // Nodes visited when binding bones: the frame skeleton plus attached armor pieces.
         static constexpr std::size_t kMaxNodes = 768;
+        // Close controls a profile may author (tools/build_power_armor.py enforces it).
+        static constexpr std::size_t kMaxCloseControls = 4;
 
         FrameScene(std::uint32_t referenceFormId, const power_armor::Wheel& wheel, Purpose purpose) noexcept :
             referenceFormId_(referenceFormId),
@@ -55,7 +57,11 @@ namespace rock_pa_interactions
         [[nodiscard]] RE::NiAVObject* root() const noexcept { return root_; }
         [[nodiscard]] const geo::Frame& closedWheel() const noexcept { return closedWheel_; }
         [[nodiscard]] const geo::Frame& liveWheel() const noexcept { return liveWheel_; }
-        [[nodiscard]] const std::optional<geo::Vec3>& closeControl() const noexcept { return closeControl_; }
+        // World points of the profile's close controls; empty unless the frame is open.
+        [[nodiscard]] std::span<const geo::Vec3> closeControls() const noexcept
+        {
+            return { closeControls_.data(), closeControlCount_ };
+        }
         [[nodiscard]] std::size_t nodeCount() const noexcept { return nodeCount_; }
 
         // Only after a WritePose or RestoreClosed resolve.
@@ -75,13 +81,14 @@ namespace rock_pa_interactions
         const power_armor::Wheel& wheel_;
         Purpose purpose_;
 
-        // Wheel and close control.
+        // Wheel and close controls.
         RE::NiAVObject* root_{};
         RE::NiAVObject* wheelNode_{};
         RE::NiAVObject* skeletonRoot_{};
         geo::Frame closedWheel_{};
         geo::Frame liveWheel_{};
-        std::optional<geo::Vec3> closeControl_;
+        std::array<geo::Vec3, kMaxCloseControls> closeControls_{};
+        std::size_t closeControlCount_{};
 
         // Bone and collision bindings (WritePose and RestoreClosed).
         RE::NiAVObject* collisionOwner_{};

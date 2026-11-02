@@ -25,6 +25,13 @@ namespace rock_pa_interactions::power_armor
         Frame closedInRoot;     // that bone in the frame root's space when closed
     };
 
+    // A point on the open frame that closes it when grabbed.
+    struct CloseControl
+    {
+        std::string_view node;  // an animated bone of the profile
+        Vec3 offset;            // the point in that bone's space
+    };
+
     // Everything authored for one power armor frame model; generated into PowerArmorData.h.
     struct Profile
     {
@@ -37,6 +44,7 @@ namespace rock_pa_interactions::power_armor
         double rimRadius{};
         double rimDepth{};
         std::span<const CollisionBinding> collisionBindings;
+        std::span<const CloseControl> closeControls;
     };
 
     // Turning: closed, the wheel can be grabbed and turned.

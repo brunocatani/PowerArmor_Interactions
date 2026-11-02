@@ -15,6 +15,7 @@ SAMPLES_PER_BONE = 55       # opening motion samples per bone, spread evenly ove
 FINGER_JOINTS = 15          # 5 fingers x 3 joints
 COLLISION_CHILDREN = 17     # child shapes of the frame's collision compound
 MAX_BONES = 100             # FrameScene keeps a fixed array of this size
+MAX_CLOSE_CONTROLS = 4      # FrameScene keeps a fixed array of this size
 REQUIRED_BONES = {"Wheel", "COM", "Back_Armor", "Tank_Armor"}
 OPENING_SECONDS = 1.8       # sourceStop - sourceStart
 
@@ -92,11 +93,18 @@ def generate(source, destination):
     )
     lines.append(f"inline constexpr std::array<CollisionBinding,{COLLISION_CHILDREN}> collisionBindings{{{{" + bindings + "}};")
 
-    # Profile{model, clipHash, bones, fingers, travel, openingSeconds, rimRadius, rimDepth, collisionBindings}
+    # Points on the open frame that close it when grabbed: an offset in an animated bone's space.
+    controls = data["closeControls"]
+    require(1 <= len(controls) <= MAX_CLOSE_CONTROLS, "Unbounded close controls")
+    require(all(control["node"] in names for control in controls), "Close control on a bone the profile does not animate")
+    closes = ",".join("{" + json.dumps(control["node"]) + "," + vector(control["offset"], 3) + "}" for control in controls)
+    lines.append(f"inline constexpr std::array<CloseControl,{len(controls)}> closeControls{{{{" + closes + "}};")
+
+    # Profile{model, clipHash, bones, fingers, travel, openingSeconds, rimRadius, rimDepth, collisionBindings, closeControls}
     lines.append(
         "inline constexpr Profile profile{"
         + json.dumps(data["model"]) + "," + json.dumps(data.get("clipHash", ""))
-        + f',bones,fingers,{data["wheelTravel"]:.12g},{OPENING_SECONDS},{data["rimRadius"]:g},{data["rimDepth"]:g},collisionBindings'
+        + f',bones,fingers,{data["wheelTravel"]:.12g},{OPENING_SECONDS},{data["rimRadius"]:g},{data["rimDepth"]:g},collisionBindings,closeControls'
         + "};"
     )
     lines.append("}")
