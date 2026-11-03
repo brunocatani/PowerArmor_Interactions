@@ -12,11 +12,11 @@ A Fallout 4 VR F4SE plugin that lets the player open and close parked power armo
 
 ### Closing
 
-- Grab the right forearm of an open frame. The opening animation plays backwards and the frame is closed again.
+- Grab an open frame at one of its three close controls: the centre of the wheel, or the lower tip of either side arm of the raised back hatch. The opening animation plays backwards and the frame is closed again.
 
 ### Hands
 
-- A touch marker shows when the hand is close enough to the rim or the forearm.
+- A touch marker shows when the hand is close enough to the rim or a close control.
 - While a hand holds the wheel, it is drawn on the rim with a finger grip (mirrored for the left hand).
 - While holding, ROCK's own grabbing with that hand is blocked, and so are that controller's game input and the held-weapon trigger.
 - The hand lets go when the grip is released or the palm moves away from the wheel. A tracking jump also makes it let go instead of turning the wheel.
@@ -79,7 +79,7 @@ Before ROCK updates the hands (`BeforeRock`):
    - ask ROCK whether the game is using it or blocks it;
    - advance its opening or closing motion;
    - find, per free hand, the nearest wheel rim point (closed frames) and the nearest close control (open frames).
-5. **Grips** (`updateGrips`). Near a rim or the close control, a hand shows ROCK's touch indicator. A grip press grabs it.
+5. **Grips** (`updateGrips`). Near a rim or a close control, a hand shows ROCK's touch indicator. A grip press grabs it.
 6. **Turning** (`turnWheels`). A held wheel turns by the average angle the holding hands moved around its axis. A full turn unlocks the frame.
 
 After ROCK updates the hands (`AfterRock`), for each frame the mod drives:
@@ -122,6 +122,7 @@ All engine knowledge comes from CommonLibF4VR, so the plugin holds no raw addres
 | `rimRadius`, `rimDepth` | The wheel rim the hands grip. |
 | `fingers` | The right-hand grip (15 finger joints). The left hand uses it mirrored. |
 | `collisionBindings` | The bone that drives each of the 17 collision child shapes. |
+| `closeControls` | Points that close an open frame when grabbed, each an offset in an animated bone's space: the wheel centre and the two hatch arm tips. |
 
 CMake runs `tools/build_power_armor.py` when it configures the project. The script checks the data and writes `PowerArmorData.h` into the build folder. The tools that authored the data live in ROCK Interactive Objects.
 
