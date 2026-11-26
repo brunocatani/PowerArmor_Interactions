@@ -4,8 +4,11 @@
 #include "runtime/FrameScene.h"
 #include "runtime/Transforms.h"
 
+#include <RPS/Runtime/SavedForm.h>
+
 #include <chrono>
 #include <numbers>
+#include <vector>
 
 namespace rock_pa_interactions
 {
@@ -48,7 +51,14 @@ namespace rock_pa_interactions
 
         // Co-save record holding the form IDs of open frames.
         constexpr std::uint32_t kOpenedRecordType = 0x504F4150;  // 'PAOP'
-        constexpr std::uint32_t kOpenedRecordVersion = 1;
+        // Version 2: a u32 count, then each frame reference as a saved form
+        // (plugin and local ID). Version 1 held raw form IDs, resolved through F4SE.
+        constexpr std::uint32_t kOpenedRecordVersion = 2;
+        constexpr std::uint32_t kOpenedRecordVersionRawIds = 1;
+        // Frames dropped on a load are named one by one up to this many.
+        constexpr std::uint32_t kDroppedLogLines = 8;
+        namespace saved_forms = RPS::Runtime::SavedForms;
+        using SavedFormDirectory = saved_forms::EngineFormDirectory<RE::TESDataHandler, RE::TESForm>;
 
         // ROCK flags are enum classes; bits() turns any number of them into one mask.
         template <class... Flags>
@@ -939,18 +949,33 @@ namespace rock_pa_interactions
         if (!serialization) {
             return;
         }
-        std::array<std::uint32_t, kMaxOpenedArmor> ids{};
-        std::uint32_t count = 0;
+        auto* handler = RE::TESDataHandler::GetSingleton();
+        if (!handler) {
+            logger::error("Power armor open-state save failed: no data handler");
+            return;
+        }
+        const SavedFormDirectory directory{ *handler };
+        std::vector<saved_forms::SavedForm> frames;
+        frames.reserve(opened_.size());
         for (const auto& id : opened_) {
             if (const auto value = id.load()) {
-                ids[count++] = value;
+                if (auto frame = saved_forms::save(value, directory)) {
+                    frames.push_back(std::move(*frame));
+                } else {
+                    logger::warn("Power armor frame {:08X} names no loaded plugin; not saved", value);
+                }
             }
         }
-        if (!serialization->OpenRecord(kOpenedRecordType, kOpenedRecordVersion) ||
-            !serialization->WriteRecordData(ids.data(), count * sizeof(std::uint32_t))) {
+        const auto write = [&](const void* data, const std::uint32_t bytes) { return serialization->WriteRecordData(data, bytes); };
+        const auto count = static_cast<std::uint32_t>(frames.size());
+        bool written = serialization->OpenRecord(kOpenedRecordType, kOpenedRecordVersion) && serialization->WriteRecordData(count);
+        for (std::size_t i = 0; written && i < frames.size(); ++i) {
+            written = saved_forms::write(frames[i], write);
+        }
+        if (!written) {
             logger::error("Power armor open-state save failed");
         } else {
-            logger::info("Saved {} open power armor frames", count);
+            logger::info("Saved {} open power armor frames (version {})", count, kOpenedRecordVersion);
         }
     }
 
@@ -960,7 +985,42 @@ namespace rock_pa_interactions
         if (type != kOpenedRecordType) {
             return false;
         }
-        if (version != kOpenedRecordVersion || length % sizeof(std::uint32_t) || length > opened_.size() * sizeof(std::uint32_t)) {
+        if (version == kOpenedRecordVersion) {
+            auto* handler = RE::TESDataHandler::GetSingleton();
+            std::uint32_t remaining = length;
+            std::uint32_t count = 0;
+            if (!handler || remaining < sizeof(count) || serialization->ReadRecordData(count) != sizeof(count) ||
+                count > opened_.size()) {
+                logger::warn("Rejected malformed power armor state record version={} bytes={}", version, length);
+                return true;
+            }
+            remaining -= sizeof(count);
+            const SavedFormDirectory directory{ *handler };
+            const auto read = [&](void* data, const std::uint32_t bytes) { return serialization->ReadRecordData(data, bytes); };
+            std::uint32_t accepted = 0;
+            std::uint32_t dropped = 0;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto frame = saved_forms::read(read, remaining);
+                if (!frame) {
+                    logger::error("Power armor state record truncated after {} of {} frames", i, count);
+                    break;
+                }
+                const auto resolved = saved_forms::resolve(*frame, directory);
+                if (!resolved) {
+                    if (dropped++ < kDroppedLogLines) {
+                        logger::info("Power armor frame {} {:06X} dropped: {}", frame->file, frame->id,
+                            saved_forms::statusName(resolved.status));
+                    }
+                    continue;
+                }
+                if (remember(resolved.formID)) {
+                    ++accepted;
+                }
+            }
+            logger::info("Loaded {} open power armor frames (version {}, {} dropped)", accepted, version, dropped);
+            return true;
+        }
+        if (version != kOpenedRecordVersionRawIds || length % sizeof(std::uint32_t) || length > opened_.size() * sizeof(std::uint32_t)) {
             logger::warn("Rejected incompatible power armor state record version={} bytes={}", version, length);
             return false;
         }

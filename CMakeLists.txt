@@ -18,6 +18,11 @@ set(ROCK_INCLUDE_DIR "" CACHE PATH "ROCK public include directory (main_projects
 if(NOT EXISTS "${ROCK_INCLUDE_DIR}/ROCK/Client.h")
   message(FATAL_ERROR "Set ROCK_INCLUDE_DIR to ROCK's public include directory")
 endif()
+# RPS Framework's header-only saved-form references (RPS/Runtime/SavedForm.h) for the co-save.
+set(RPS_FRAMEWORK_INCLUDE_DIR "" CACHE PATH "RPS Framework include directory (RPS_Framework/include)")
+if(NOT EXISTS "${RPS_FRAMEWORK_INCLUDE_DIR}/RPS/Runtime/SavedForm.h")
+  message(FATAL_ERROR "Set RPS_FRAMEWORK_INCLUDE_DIR to RPS Framework's include directory")
+endif()
 
 # The authored wheel/opening motion is validated and compiled into a header at configure time.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -61,7 +66,7 @@ add_library(ROCK_PowerArmor_Interactions SHARED
 target_compile_features(ROCK_PowerArmor_Interactions PRIVATE cxx_std_23)
 target_compile_definitions(ROCK_PowerArmor_Interactions PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX NOMMNOSOUND UNICODE _UNICODE)
 target_compile_options(ROCK_PowerArmor_Interactions PRIVATE ${STRICT_OPTIONS} /wd4715 /Zi)
-target_include_directories(ROCK_PowerArmor_Interactions PRIVATE src "${GENERATED_DIR}" "${ROCK_INCLUDE_DIR}")
+target_include_directories(ROCK_PowerArmor_Interactions PRIVATE src "${GENERATED_DIR}" "${ROCK_INCLUDE_DIR}" "${RPS_FRAMEWORK_INCLUDE_DIR}")
 target_link_options(ROCK_PowerArmor_Interactions PRIVATE /DEBUG:FULL)
 target_link_libraries(ROCK_PowerArmor_Interactions PRIVATE ROCKPowerArmorCore CommonLibF4::CommonLibF4 shell32.lib)
 target_precompile_headers(ROCK_PowerArmor_Interactions PRIVATE src/PCH.h)

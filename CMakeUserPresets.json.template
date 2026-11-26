@@ -12,6 +12,7 @@
       "cacheVariables": {
         "COMMON_LIB_F4VR_PATH": "[CommonLibF4VR checkout]",
         "ROCK_INCLUDE_DIR": "[ROCK checkout]/include",
+        "RPS_FRAMEWORK_INCLUDE_DIR": "[RPS_Framework checkout]/include",
         "POST_BUILD_COPY_PLUGIN": true,
         "COPY_PLUGIN_BASE_PATH": "[MO2 mods folder]/ROCK_PowerArmor_Interactions"
       }

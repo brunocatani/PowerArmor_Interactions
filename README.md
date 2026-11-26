@@ -131,6 +131,7 @@ CMake runs `tools/build_power_armor.py` when it configures the project. The scri
 1. Copy `CMakeUserPresets.json.template` to `CMakeUserPresets.json` and fill in:
    - `COMMON_LIB_F4VR_PATH`: a CommonLibF4VR checkout from `https://github.com/brunocatani/CommonLibF4VR`. The upstream ArthurHub repository does not have the helpers listed above.
    - `ROCK_INCLUDE_DIR`: ROCK's `include` folder.
+   - `RPS_FRAMEWORK_INCLUDE_DIR`: RPS Framework's `include` folder (`https://github.com/brunocatani/RPS_Framework`), for its header-only saved-form references.
    - `COPY_PLUGIN_BASE_PATH`: the mod folder that receives the DLL.
 2. Build and deploy:
 
@@ -152,5 +153,5 @@ Building needs Visual Studio 2022 and vcpkg (`VCPKG_ROOT`).
 
 - `F4SE/Plugins/ROCK_PowerArmor_Interactions.dll`
 - Log: `Documents/My Games/Fallout4VR/F4SE/ROCK_PowerArmor_Interactions.log`
-- Co-save: unique ID `RPAI`, record `PAOP` (the form IDs of open frames).
+- Co-save: unique ID `RPAI`, record `PAOP` version 2 (the open frames by plugin and local ID, so light plugins and load-order changes survive a load; version 1, raw form IDs, is still read).
 - No INI.
