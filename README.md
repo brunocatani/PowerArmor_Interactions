@@ -2,6 +2,8 @@
 
 A Fallout 4 VR F4SE plugin that lets the player open and close parked power armor frames with their hands, using ROCK's physical hands.
 
+**ROCK Power Armor Interactions is a personal mod.** It is not on Nexus Mods and will not be released there. It has no packaged release and no support: this repository is its source, and you build and use it at your own risk. You may use its code in your own mods. You may not release it, or bundle it into your own mod, mod list or pack, without the author's explicit permission. See [License](#license).
+
 ## What it does
 
 ### Opening
@@ -155,3 +157,14 @@ Building needs Visual Studio 2022 and vcpkg (`VCPKG_ROOT`).
 - Log: `Documents/My Games/Fallout4VR/F4SE/ROCK_PowerArmor_Interactions.log`
 - Co-save: unique ID `RPAI`, record `PAOP` version 2 (the open frames by plugin and local ID, so light plugins and load-order changes survive a load; version 1, raw form IDs, is still read).
 - No INI.
+
+## License
+
+[Personal Mod License](LICENSE): the GNU GPL v3's terms with two added rules. In short:
+
+- You may read, build, run and change ROCK Power Armor Interactions for yourself.
+- You may copy parts of its code into a different mod of your own. Those parts are then under the GNU GPL v3.
+- You may not release ROCK Power Armor Interactions, a build of it or a renamed or repackaged version of it, on Nexus Mods or any other mod site, mod list, collection or pack, without the author's explicit permission.
+- You may not bundle it into your own mod, mod list or pack without that permission. Name it as a requirement and link to this repository.
+
+The license text decides; this summary does not replace it.
